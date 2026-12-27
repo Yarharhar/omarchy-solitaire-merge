@@ -1,6 +1,12 @@
 # Solitaire Merge
 
+![Three moves from the middle of a game](media/demo.gif)
+
+The same clip as a video, which is the one to post: [media/demo.mp4](media/demo.mp4).
+
 A solitaire variant for [Game Vibes](https://omarchy.org). Matching runs merge up a rank, or destroy each other. King wraps around to Ace.
+
+Watch that sequence in the game itself with `#demo=1`, or in Vibe mode from FX Boards → Mid-game reel.
 
 ## Install
 

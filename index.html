@@ -205,6 +205,7 @@
       <button data-dbg="destroy">Destroy</button>
       <button data-dbg="merge">Merge</button>
       <button data-dbg="chain-blast">Chain Destroy</button>
+      <button data-dbg="reel">Mid-game reel</button>
       <button data-dbg="stack-chain:3">Stack 3 + Chain</button>
       <button data-dbg="stack-chain:5">Stack 5 + Chain</button>
       <button data-dbg="dual-13">13×13 Stack</button>
@@ -516,8 +517,9 @@ const scoreMult = () => DIFFICULTIES[difficulty].mult;
 const scoreDivisor = (recycles = game?.recycles ?? 0) => Math.pow(2, recycles);
 const FIXED_DEAL = launchParam('seed') !== null;      // a named seed neither reads nor writes the saved game
 const FORCE_DEBUG = launchParam('debug') !== null;    // #debug allows FX boards outside Vibe mode
+const DEMO = launchParam('demo') === '1';             // #demo=1 plays the mid-game reel, for a clip
 function inVibeMode() {
-  if (FORCE_DEBUG) return true;
+  if (FORCE_DEBUG || DEMO) return true;
   if (window.parent === window) return false;
   // Game Vibes Studio runs games in a cross-origin iframe: Play mode is full-bleed,
   // while Vibe mode insets the iframe by the Vibe deck (>=320px side or >=190px + 46px topbar stacked).
@@ -621,7 +623,7 @@ let fxGhosts = [], fxShards = [], fxFlashes = [], fxRays = [], fxBeams = [];
 let fxConfetti, fxConfettiData = [], fxBeats = [], fxPopups = [], fxBanners = [];
 let calloutCanvas = null, calloutCtx = null, calloutDirty = false;
 let camShake = 0, camPunch = 0, screenFlash = 0, screenFlashColor = '#ffffff';
-let debugOpen = false, debugBoard = false, debugLast = 'stack-merge:5', debugPending = null;
+let debugOpen = false, debugBoard = false, debugLast = 'stack-merge:5', debugPending = null, debugQueue = [];
 const _fxDummy = new THREE.Object3D(), _fxCol = new THREE.Color();
 const mouse = { x: 0, y: 0 }, events = [], clicks = [];
 
@@ -2315,6 +2317,7 @@ function newGame() {
   clearFx();
   debugBoard = false;
   debugPending = null;
+  debugQueue = [];
   game = deal(1 + Math.floor(random() * 0xfffffffe), LANES);
   elapsed = 0;
   clearMarks();
@@ -2330,7 +2333,7 @@ function setDebugOpen(open) {
 }
 
 function syncDebugHud() {
-  const allowed = inVibeMode();
+  const allowed = inVibeMode() && !DEMO;
   const btn = $('dbg-btn');
   if (btn) btn.hidden = !allowed;
   if (!allowed && debugOpen) setDebugOpen(false);
@@ -2341,6 +2344,9 @@ function loadDebugBoard(preset) {
   if (preset === 'close') return setDebugOpen(false);
   if (preset === 'replay') preset = debugLast;
   debugLast = preset;
+  debugQueue = [];
+  debugPending = null;
+  if (preset === 'reel') applyDifficulty(0, false);
   if (state !== 'playing') show('playing');
   clearWinAnim();
   clearFx();
@@ -2417,6 +2423,36 @@ function loadDebugBoard(preset) {
       piles[srcPile].push(mk(i % 2 === 0 ? 3 : 2, r));
       piles[tgtPile].push(mk(i % 2 === 0 ? 0 : 1, r));
     }
+  } else if (preset === 'reel') {
+    // A dealt-looking table: a stack merge that chain-destroys, a stack destroy, then a waste card that chain-destroys.
+    const chainSrc = TABLEAU, chainTgt = TABLEAU + 1, boomSrc = TABLEAU + 2, boomTgt = TABLEAU + 3, blastTgt = TABLEAU + 4;
+    const chainN = 5, chainTop = 7;
+    piles[chainSrc] = [mk(2, 0, false), mk(0, 1, false)];
+    piles[chainTgt] = [mk(3, 2, false), mk(0, chainTop + 2), mk(1, chainTop + 1)];
+    for (let i = 0; i < chainN; i++) {
+      const r = chainTop - i;
+      piles[chainSrc].push(mk(i % 2 === 0 ? 3 : 2, r));
+      piles[chainTgt].push(mk(i % 2 === 0 ? 0 : 1, r));
+    }
+    const boomN = 5, boomTop = 7;
+    piles[boomSrc] = [mk(1, 3, false)];
+    piles[boomTgt] = [mk(2, 0, false)];
+    for (let i = 0; i < boomN; i++) {
+      const r = boomTop - i;
+      piles[boomSrc].push(mk(i % 2 === 0 ? 1 : 0, r));
+      piles[boomTgt].push(mk(i % 2 === 0 ? 0 : 1, r));
+    }
+    piles[blastTgt] = [mk(2, 12, false), mk(0, 6), mk(1, 5), mk(0, 4)];
+    piles[WASTE] = [mk(3, 4)];
+    piles[STOCK] = [];
+    for (let i = 0; i < 9; i++) piles[STOCK].push(mk(i % 4, (i * 3) % 13, false));
+    moveCount = chainN;
+    initialScore = 860;
+    debugQueue = [
+      { t: 1.05, from: chainSrc, to: chainTgt, count: chainN },
+      { t: 2.45, from: boomSrc, to: boomTgt, count: boomN },
+      { t: 2.45, from: WASTE, to: blastTgt, count: 1 },
+    ];
   } else if (preset.startsWith('stack-destroy:')) {
     const n = THREE.MathUtils.clamp(Number(preset.split(':')[1]) || 2, 2, 10);
     moveCount = n;
@@ -2430,20 +2466,27 @@ function loadDebugBoard(preset) {
   }
 
   game = { seed: game?.seed ?? 1, piles, moves: [], undoStack: [], rawScore: initialScore, score: initialScore, recycles: 0 };
-  elapsed = 0;
+  if (preset === 'reel') {
+    game.moves = Array.from({ length: 17 }, () => [STOCK, WASTE, 1]);
+    elapsed = 168;
+    setSeries(1, false);
+  } else elapsed = 0;
   clearMarks();
   refresh();
   place(false);
 
-  const autoPlayOn = Boolean($('dbg-auto')?.checked);
-  if (autoPlayOn) {
-    debugPending = { t: 0.16, from: srcPile, to: tgtPile, count: moveCount };
+  if (debugQueue.length) {
+    debugPending = { t: preset === 'reel' ? 0.2 : 1.45 };
   } else {
-    // Highlight the move so you can drag/click it or press F right away.
-    const idx = game.piles[srcPile].length - moveCount;
-    hintFrom = srcPile; hintIndex = idx; hintTo = tgtPile;
-    cursorPile = srcPile; cursorIndex = idx;
-    marksDue = true;
+    const autoPlayOn = Boolean($('dbg-auto')?.checked) || preset === 'reel';
+    if (autoPlayOn) {
+      debugPending = { t: 0.16, from: srcPile, to: tgtPile, count: moveCount };
+    } else {
+      const idx = game.piles[srcPile].length - moveCount;
+      hintFrom = srcPile; hintIndex = idx; hintTo = tgtPile;
+      cursorPile = srcPile; cursorIndex = idx;
+      marksDue = true;
+    }
   }
 }
 
@@ -3288,7 +3331,8 @@ function update(dt) {
     if (debugPending.t <= 0) {
       const p = debugPending;
       debugPending = null;
-      move(p.from, p.to, p.count);
+      if (Number.isInteger(p.from)) move(p.from, p.to, p.count);
+      if (debugQueue.length) debugPending = debugQueue.shift();
     }
   }
   if (winAnim) {
@@ -3954,6 +3998,7 @@ function frame() {
 build();
 if (typeof resized === 'function') resized();
 reset();
+if (DEMO) loadDebugBoard('reel');
 renderer.setAnimationLoop(frame);
 </script>
 </body>
